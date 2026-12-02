@@ -18,8 +18,8 @@ Type a question and press Return. Prefix modifiers (see /help in the panel):
               with PERCENT_SUGGEST_COMMAND set, a `#` path's predicted name shows greyed, ` takes it;
               PERCENT_SUGGEST_URL asks a running app for the same answer first (faster);
               with PERCENT_MAKE_COMMAND set, Enter on a path not made yet asks "Make it? Y / N";
-              with PERCENT_SET_COMMAND set, Enter on a line whose name names one open item and
-              gives a status asks "Sets <item> → <status>. Set it? Y / N"
+              a line the suggest answer says names one open item (with a status) shows that item
+              and what Enter sets it to (your command does the setting)
     $         with PERCENT_COMMAND set: a status line, handed over whole ("$ <item> done"); the
               suggest answer offers matching items (` takes one) and says what's missing;
               `$! <words>` finds closed items too (✅ / 💀, listed dim) and only looks
@@ -134,12 +134,11 @@ PERCENT_COMMAND = ""
 PERCENT_SUGGEST_COMMAND = ""
 PERCENT_SUGGEST_URL = ""
 PERCENT_MAKE_COMMAND = ""
-PERCENT_SET_COMMAND = ""
 SETTING_NAMES = (
     "GROQ_API_KEY", "TAVILY_API_KEY", "GEMINI_API_KEY", "GROQ_MODEL", "GEMINI_MODEL",
     "GEMINI_DAILY_LIMIT", "TAVILY_MONTHLY_LIMIT", "RIGHT_CMD_KEYCODE", "DOUBLE_TAP_TIMEOUT",
     "USAGE_FILE", "LOCK_FILE", "HISTORY_FILE", "SNIPPETS_FILE", "KEEP_ANSWER_MINUTES", "PERCENT_COMMAND",
-    "PERCENT_SUGGEST_COMMAND", "PERCENT_SUGGEST_URL", "PERCENT_MAKE_COMMAND", "PERCENT_SET_COMMAND",
+    "PERCENT_SUGGEST_COMMAND", "PERCENT_SUGGEST_URL", "PERCENT_MAKE_COMMAND",
 )
 
 CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "derpderp_config.py")
@@ -209,7 +208,6 @@ PERCENT_COMMAND = load_secret("DERPDERP_PERCENT_COMMAND") or PERCENT_COMMAND
 PERCENT_SUGGEST_COMMAND = load_secret("DERPDERP_PERCENT_SUGGEST_COMMAND") or PERCENT_SUGGEST_COMMAND
 PERCENT_SUGGEST_URL = load_secret("DERPDERP_PERCENT_SUGGEST_URL") or PERCENT_SUGGEST_URL
 PERCENT_MAKE_COMMAND = load_secret("DERPDERP_PERCENT_MAKE_COMMAND") or PERCENT_MAKE_COMMAND
-PERCENT_SET_COMMAND = load_secret("DERPDERP_PERCENT_SET_COMMAND") or PERCENT_SET_COMMAND
 
 # ============================================================================
 #  NOTES  ───  IF YOU'RE ALSO A CLUELESS VIBE CODER....
@@ -1027,7 +1025,7 @@ class Controller(NSObject):
         self.typed = None         # the suggest command's answer for the `% ` line in the field
         self.choice = 0           # which of its suggested names is offered (↑ / ↓)
         self.suggest_seq = 0      # bumped on every edit: an answer for older text is dropped
-        self.asking = False       # a Y / N is up for the line in the field: "make" or "set" (else False)
+        self.asking = False       # "Make it? Y / N" is up for the line in the field
         self.naming = None        # ☆ pressed: the text waiting for a snippet name typed in the field
         self.enter_waits = None   # Enter came before that line's hint: decide when it arrives
         self.in_flight = None     # (seq, line) of the lookup running now, so Enter never asks twice
@@ -1355,8 +1353,7 @@ class Controller(NSObject):
             if dollar and not line[len(dollar_prefix(line)):].strip():
                 return
             if ((PERCENT_SUGGEST_URL or PERCENT_SUGGEST_COMMAND) and not self._current_hint()
-                    and (dollar or (PERCENT_MAKE_COMMAND and "#" in line)
-                         or (PERCENT_SET_COMMAND and "$" in line[2:]))):
+                    and (dollar or (PERCENT_MAKE_COMMAND and "#" in line))):
                 if self.enter_waits != line:   # its hint isn't here yet: say so, decide on the answer
                     self.enter_waits = line
                     self.ghost.setHidden_(True)
@@ -1660,8 +1657,8 @@ class Controller(NSObject):
     @objc.python_method
     def _percent_enter(self, line):
         """Enter on a `% ` / `$ ` line: a `$` line its hint says isn't ready stays put (the hint says
-        why); a `#` path not made yet asks Y / N (with PERCENT_MAKE_COMMAND), and so does a line
-        naming one open item with a status (with PERCENT_SET_COMMAND); else run it."""
+        why); a `#` path not made yet asks Y / N (with PERCENT_MAKE_COMMAND); else run it (a line
+        naming one open item: the command sets it, row 49)."""
         t = self._current_hint()
         if dollar_line(line):
             if t and t.get("mode") == "status" and t.get("problem"):
@@ -1672,11 +1669,7 @@ class Controller(NSObject):
             self._run_percent(line.strip(), shown=line.strip())
             return
         if PERCENT_MAKE_COMMAND and t and t["place"].get("state") == "missing":
-            self.asking = "make"
-            self._show_hint()
-            return
-        if PERCENT_SET_COMMAND and t and t.get("match"):   # row 46: its name names one open item
-            self.asking = "set"
+            self.asking = True
             self._show_hint()
             return
         self._run_percent(line[2:].strip())
@@ -1736,10 +1729,10 @@ class Controller(NSObject):
         return True
 
     @objc.python_method
-    def _run_percent(self, line, make=False, shown=None, set_item=False):
-        """Run PERCENT_COMMAND (PERCENT_MAKE_COMMAND / PERCENT_SET_COMMAND for a Y) with `line` as its
-        last argument and show what it printed."""
-        command = PERCENT_MAKE_COMMAND if make else PERCENT_SET_COMMAND if set_item else PERCENT_COMMAND
+    def _run_percent(self, line, make=False, shown=None):
+        """Run PERCENT_COMMAND (PERCENT_MAKE_COMMAND for a Y) with `line` as its last argument and show
+        what it printed."""
+        command = PERCENT_MAKE_COMMAND if make else PERCENT_COMMAND
         if not line:
             return
         self._begin()
@@ -2000,12 +1993,10 @@ class Controller(NSObject):
             self.ghost.setHidden_(True)
             self._show_tip(tip)
             return
-        m = t.get("match") if PERCENT_SET_COMMAND else None
-        if t.get("mode") in ("add", "remind") and m:   # row 46: the line names one open item
+        m = t.get("match")
+        if t.get("mode") in ("add", "remind") and m:   # rows 46, 49: the line names one open item; Enter sets it
             item = m.get("display") or m["path"]
-            tip = ("Sets %s → %s. Set it? Y / N · N adds the line to Sort later as new" % (item, m["sets"])
-                   if self.asking == "set" else
-                   "→ %s (%s) · Enter asks to set it to %s" % (item, m.get("state") or "", m["sets"]))
+            tip = "→ %s (%s) · Enter sets it to %s · a #path files it as new" % (item, m.get("state") or "", m["sets"])
             self.ghost.setHidden_(True)
             self._show_tip(tip)
             return
@@ -2202,14 +2193,12 @@ class Controller(NSObject):
             return None
         # "Make it? Y / N" is up: Y makes the path and files the line, N runs it as typed, any
         # other key (Enter aside, which keeps asking) drops the question and does its usual thing.
-        # "Set it? Y / N" (row 46) is the same, Y setting the item the line names.
         if self.asking and not (event.modifierFlags() & NSEventModifierFlagCommand):
             k = (event.charactersIgnoringModifiers() or "").lower()
             if k in ("y", "n") and self._current_hint():
                 line = self.input.stringValue()
-                kind, self.asking = self.asking, False
-                self._run_percent(line[2:].strip(), make=(k == "y" and kind == "make"),
-                                  set_item=(k == "y" and kind == "set"))
+                self.asking = False
+                self._run_percent(line[2:].strip(), make=(k == "y"))
                 return None
             if event.keyCode() not in RETURN_KEYCODES:
                 self.asking = False
