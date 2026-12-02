@@ -26,8 +26,8 @@ Type a question and press Return. Prefix modifiers (see /help in the panel):
 Flags combine in any order: \wc ipa of prendre. ↑ recalls earlier questions,
 ⌘↩ copies the answer and closes (on a typed line: asks it first), /history
 shows the last 10 answers. ☆ (⌘S) keeps an answer, or the part of it you selected, as a
-named snippet; `;name` shows its text (⌘↩ copies it), offline, and `;` greys in the
-names as you type. /snippets lists them.
+named snippet; `;name` shows its text (⌘↩ copies it), offline; `;` greys in the
+names as you type, and ↩ takes the one shown. /snippets lists them.
 
 ──────────────────────────────────────────────────────────────────────────
 SETUP (3 steps)
@@ -1339,7 +1339,7 @@ class Controller(NSObject):
 
         # Row 48: `;name` shows that snippet's text (⌘↩: copies it and closes); nothing is asked online.
         if snippet_line(question) is not None:
-            hit = find_snippet(snippet_line(question))
+            hit = self._snippet_pick(question)
             if hit:
                 self._show_snippet(*hit)
             else:
@@ -1558,6 +1558,17 @@ class Controller(NSObject):
         self.input.setStringValue_("")
         self._show_tip("☆ Not kept: " + problem if problem else
                        "☆ Kept as \u201c%s\u201d · ;%s ↩ shows it, ⌘↩ copies it" % (name, name))
+
+    @objc.python_method
+    def _snippet_pick(self, line):
+        """(name, text) for ↩ / ⌘↩ on a `;` line: the name typed in full, else the one the hint offers
+        (greyed in, ↑/↓ chosen), so ↩ takes what the panel shows. None: no such snippet."""
+        hit = find_snippet(snippet_line(line))
+        if hit:
+            return hit
+        t = self._current_hint()
+        names = (t or {}).get("names") if (t or {}).get("mode") == "snippet" else None
+        return find_snippet(names[self.choice % len(names)]) if names else None
 
     @objc.python_method
     def _show_snippet(self, name, text):
@@ -1953,8 +1964,7 @@ class Controller(NSObject):
             else:
                 k = self.choice % len(names)
                 name = names[k]
-                tip = ("☆ \u201c%s\u201d · ↩ shows it · ⌘↩ copies it" % name
-                       if snippet_key(name) == snippet_key(partial) else "☆ \u201c%s\u201d · ` takes it" % name)
+                tip = "☆ \u201c%s\u201d · ↩ shows it · ⌘↩ copies it" % name
                 if len(names) > 1:
                     tip += " (%d of %d, ↑/↓)" % (k + 1, len(names))
                 rest = name[len(partial):] if name.casefold().startswith(partial.casefold()) else ""
@@ -2219,8 +2229,8 @@ class Controller(NSObject):
             and self.input.stringValue().strip()
             and not self.answering
         ):
-            name = snippet_line(self.input.stringValue().strip())
-            hit = find_snippet(name) if name is not None else None
+            line = self.input.stringValue().strip()
+            hit = self._snippet_pick(line) if snippet_line(line) is not None else None
             if hit:
                 self.input.setStringValue_("")
                 self._copy_to_clipboard(hit[1])
